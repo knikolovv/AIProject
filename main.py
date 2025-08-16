@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+from collections import deque
 
 GRID_SIZE = 5
 
@@ -115,14 +116,16 @@ def select_action(state, net, epsilon=0.1):
 
 
 net = QNetwork()
-
 optimizer = optim.Adam(net.parameters(), lr=0.001)
 loss_fn = nn.MSELoss()
 
 gamma = 0.9
-
 num_episodes = 1000
 epsilon = 0.05
+
+BUFFER_SIZE = 1000
+BATCH_SIZE = 32
+replay_buffer = deque(maxlen=BUFFER_SIZE)
 
 for episode in range(num_episodes):
     agent_pos, object_pos, center_pos, carrying = reset_environment()
@@ -135,15 +138,28 @@ for episode in range(num_episodes):
         agent_pos, object_pos, carrying, reward, done = step(agent_pos, object_pos, carrying, action, center_pos)
         next_state = get_state_vector(agent_pos, object_pos, carrying)
 
-        with torch.no_grad():
-            target_q = reward + gamma * torch.max(net(next_state))
-
-        predicted_q = net(state)[action]
-        loss = loss_fn(predicted_q, target_q)
-
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
-
+        replay_buffer.append((state, action, reward, next_state, done))
         total_reward += reward
-    print(f"Episode {episode+1}, total reward: {total_reward}")
+
+        if len(replay_buffer) >= BATCH_SIZE:
+            batch = random.sample(replay_buffer, BATCH_SIZE)
+            states, actions, rewards, next_states, dones = zip(*batch)
+
+            states = torch.stack(states)
+            next_states = torch.stack(next_states)
+            actions = torch.tensor(actions, dtype=torch.long)
+            rewards = torch.tensor(rewards, dtype=torch.float32)
+            dones = torch.tensor(dones, dtype=torch.float32)
+
+            with torch.no_grad():
+                max_next_q_values = torch.max(net(next_states), dim=1)[0]
+                target_q_values = rewards + gamma * max_next_q_values * (1 - dones)
+
+            predicted_q_values = net(states).gather(1, actions.unsqueeze(1)).squeeze(1)
+
+            loss = loss_fn(predicted_q_values, target_q_values)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+    print(f"Episode {episode + 1}, total reward: {total_reward}")
